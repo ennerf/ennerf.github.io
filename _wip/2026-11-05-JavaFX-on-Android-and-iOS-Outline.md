@@ -6,7 +6,7 @@ tags: [JavaFX, GraalVM, Native Image, Android, iOS]
 
 Outline for the follow-up to the Raspberry Pi post. Not published until the port is complete and the
 repos are public, so every number below gets re-checked at that point. Sources for each fact are in the
-workspace notes (`.claude/HEBI-Java/mobile-blog-notes.md` and `mobile-blog-background/`). The earlier
+workspace notes (`.claude/ennerf.github.io/javafx-on-android-and-ios.md` and its background directory). The earlier
 draft `2026-10-22-JavaFX-27-on-Android-and-iOS.adoc` stays as material for the frame timing, touch,
 keyboard and motion parts.
 
@@ -188,9 +188,9 @@ as the source of a missing API. Implementation over showcase.
   and review by someone who knows the framework.
 - End on a practical sentence: where the repositories are and how to install the sampler.
 
-## Open Questions
+## Answered Questions (2026-11-10)
 
-- Name of the UI project in the post: MobileFX, or mobile-platform-ui.
-- One post or three. The motion measurements and the mirror lifetime rules each have enough material
-  for a post of their own.
-- Whether section 8 names the problems as agent output or simply as the first version.
+- The UI project is called MobileFX in the post.
+- One long post. The motion measurements (section 7) and the mirror lifetime rules (section 5) go in
+  at full depth, so the "pointing to a separate post" in section 7 no longer applies.
+- Section 8 names the problems as the first version, not as agent output.

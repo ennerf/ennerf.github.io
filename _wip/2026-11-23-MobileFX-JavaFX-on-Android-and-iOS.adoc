@@ -1,0 +1,297 @@
+= MobileFX: JavaFX on Android and iOS
+:page-tags: JavaFX, GraalVM, Native Image, Android, iOS, Java
+:page-description: Why we built a JavaFX library for Android and iOS, what it took beyond getting Java to run on a phone, and which parts of the work could be handed to coding agents.
+// used for GitHub's preview renderer. Jekyll locks the imagesdir to /images
+:imagesdir: ../images
+
+// DRAFT 2026-11-23, written to the outline agreed in chat on 2026-11-23 (result first, why not other frameworks,
+// design before implementation, mirrors as the experiment that didn't pan out). Replaces the 2026-11-10 draft,
+// which stays beside it as material. "// TODO" lines mark claims and media that need checking before publishing.
+
+MobileFX is a JavaFX library for building Android and iOS apps. Its components follow the latest designs of Compose on Android and UIKit on iOS, and the same component tree takes either look depending on the platform it runs on. We are using it in production already, and today we are releasing a first 0.1 beta so that others can try it out and give feedback.
+
+// TODO media: sampler main page in all four styles (Android light/dark, iOS light/dark), from docs/images
+// TODO media: link to the sampler walkthrough video on the Galaxy S20 and the iPhone 14 Pro
+
+Everything in the screenshots above is rendered by JavaFX, i.e., none of them are native controls. In this post I want to explain why we built it on JavaFX, what it took beyond getting Java to run on a phone, and which parts of the work could be handed to coding agents.
+
+== Why Not an Existing Framework
+
+There are several established cross-platform frameworks, and each of them is a good choice for a lot of teams. I've looked at most of them over the years, but none of them fit the way we like to build applications.
+
+I never really got into declarative UIs like https://flutter.dev/[Flutter]. Most of our applications visualize high-rate data from robots, and they are written to be high-performance and low-allocation. I like to have direct control over what gets updated, and large data changes are much easier to handle in a retained scene graph than with workarounds around a rebuild. Dart is also a language that is mostly used for Flutter, so very little code would be shared with the rest of our stack. Similarly, I never got into React or https://reactnative.dev/[React Native].
+
+https://kotlinlang.org/multiplatform/[Kotlin Multiplatform] is closer to home, but as a UI toolkit, Compose Multiplatform feels more like Android everywhere to me. Its stock components are Material on both platforms, and an iOS look is left to community libraries. Overall, I'd rather just use Java.
+
+// TODO verify the Compose Multiplatform statements against JetBrains' current docs before publishing
+
+== Why JavaFX
+
+I am personally a big proponent of JavaFX (see https://ennerf.github.io/2022/05/28/Lessons-learned-using-JavaFX-and-FXML.html[Lessons learned using JavaFX and FXML]) and think that it is rather underrated. It has a retained scene graph, styling via CSS, observable properties, and a GPU-accelerated rendering pipeline. Combined with Java 25 and GraalVM Native Image, it results in small and fast applications with no interpreter or JIT on the device.
+
+We use it for all of our desktop applications, and as of the https://ennerf.github.io/2026/09/18/JavaFX-27-Native-Image-on-a-Raspberry-Pi-5.html[last post] on embedded devices such as a Raspberry Pi 5. We have also been running JavaFX on phones for a while with Gluon's tools (e.g., Mobile Scope), but those are limited to JavaFX 21 and GraalVM 23, and the stock controls look and behave like desktop controls.
+
+== Running Java on a Phone
+
+Due to popular demand, the first step was to extend https://github.com/HebiRobotics/jfx-static-feature[StaticFX] to Android and iOS. With an agent this turned out to be fairly straightforward. The goal was clearly defined, i.e., the app either starts on the phone or it doesn't, and the phones use the same mechanisms as the desktop targets with different library lists. Our jfx fork still contains no changes to the product code.
+
+What was missing were the binaries, so there are two new artifacts. OpenJFX does not publish anything for the mobile targets, so `jfx-mobile-libs` contains the static JavaFX libraries together with the toolkit classes that the desktop jars lack. `jdk-mobile-libs` contains the JDK itself as static libraries, which builds on the https://github.com/openjdk/mobile[openjdk/mobile] work by Gluon.
+
+[source,xml]
+----
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jfx-static-feature</artifactId>
+    <version>1.1.1</version>
+</dependency>
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jfx-mobile-libs</artifactId>
+    <version>${javafx.version}</version>
+    <scope>runtime</scope>
+</dependency>
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jdk-mobile-libs</artifactId>
+    <version>25.4.4.1.1</version> <!-- needs to match the exact Oracle GraalVM version -->
+    <scope>runtime</scope>
+</dependency>
+----
+
+// TODO versions: re-check all three against the releases at the time of publishing (the README names GraalVM 25.5)
+
+The result is a shared library that gets packaged by an ordinary Gradle or Xcode project like any other native code. However, at that point you only have a JavaFX window on a phone. There is no software keyboard, the content ignores the notch and the system bars, the app can't access any of the phone's services, and the stock controls look and behave like desktop controls. It's a nice demo, but it's far from being able to do anything useful.
+
+Getting from there to an actual app turned out to be most of the work. It needs a lot of native integrations, a lot of JavaFX components, and native integration between the two.
+
+== The Design
+
+Before getting into the implementation, I tried to think about what I would want from a mobile framework if I were starting from scratch:
+
+* One component tree for both platforms, without any `if (ios)` branches in the application code.
+* Components that look and move like the current native ones, rather than a common style that is native on neither platform.
+* Development and testing on the desktop, including the looks of both platforms.
+* Access to the platform's services, and to native views where JavaFX has nothing of its own.
+* A library rather than a toolchain, i.e., no build plugin and no generated projects to keep in sync.
+
+Fortunately, JavaFX already has most of the pieces for the first three. A stylesheet can replace the skin of a control via `-fx-skin`, so the look and behavior of the entire application can be switched with CSS:
+
+[source,css]
+----
+/* android.css */
+.button { -fx-skin: AndroidButtonSkin.class; }
+
+/* ios.css */
+.button { -fx-skin: CupertinoButtonSkin.class; }
+----
+
+`MobileTheme.install()` sets one of the two stylesheets as the user-agent stylesheet, so a `new Button()` becomes a Cupertino button on an iPhone and a Material button on an Android phone. The application does not need to know which platform it is running on:
+
+[source,java]
+----
+public class MyApp implements MobileApplication {
+
+    public static void main(String[] args) {
+        MobileFxLauncher.launch(new MyApp(), args);
+    }
+
+    @Override
+    public void start(MobileRoot root) {
+        var count = new Label("0");
+        var add = new Button("Add one");
+        add.setOnAction(event -> count.setText(String.valueOf(Integer.parseInt(count.getText()) + 1)));
+
+        var page = new Page("Counter", new VBox(16, count, add));
+        var shell = new Shell();
+        shell.addTab("Home", Icons.HOME, page);
+        root.setContent(shell);
+    }
+
+}
+----
+
+// TODO verify the snippet against the released README
+
+Both stylesheets are part of every build, so either look can run anywhere. The Android skins work on an iPhone, the iOS skins work on an Android phone, and both run in a phone-sized window on the desktop JVM, where the platform can be switched at runtime. This means that most of the development happens on the desktop with the IDE's debugger and hot swap, and that both looks can be tested without a device. The testing utilities tap, drag, and type on the real controls with a stepped clock, so springs and flings are deterministic, and the sampler's build renders every page in both themes, light and dark.
+
+The stock JavaFX controls get restyled as well, so existing views and code carry over. New control classes only exist where JavaFX has no equivalent, e.g., tabs with a page stack and a swipe back gesture, bottom sheets, or wheel pickers. The library also covers components that neither platform ships but most apps end up building, e.g., avatars, skeleton placeholders, pull to refresh, a one-time code field, and a photo viewer.
+
+// TODO media: screenshot grid of the main control groups in all four styles, plus the iPad sidebar and the Android tablet rail
+// TODO link: docs/components.md with the native counterpart of every control
+
+The services and native views follow the same idea. Each one is a Java API with a fallback for the desktop JVM, and the native image swaps in the C or Objective-C code for its target. All of it comes as regular Maven dependencies, and the Android Studio and Xcode projects, including the manifest, the `Info.plist`, and the signing, remain the application's own.
+
+== Working with Agents
+
+The design is the easy part to write down. Implementing it means covering two platforms that change every year, dozens of components that each need to match the native look and motion, the services, and the integration between all of them. Doing that the traditional way would take 50+ people and a lot of time. The alternative is one motivated person and a good amount of tokens.
+
+In my experience agents are cheap at writing code and unreliable at judgment. They produce code that looks right by default, including when it is wrong, so "it looks right" can't be the acceptance test. Reviewing every line is not an option either at the amount of code that two platforms need.
+
+What worked was to shape the work so that the correct result is defined before any code gets written. In practice this came down to three conditions:
+
+* The goal is defined and testable up front.
+* There is as little room for design decisions as possible.
+* The checks run without a person.
+
+Wherever all three were true, the results were reliable and I mostly reviewed the checks rather than the output. Wherever one was missing, the output needed a lot of review and handholding, and some of it had to be redone.
+
+.Which parts could be handed off
+[width="100%",options="header",cols="3,2,5"]
+|====
+| Task | Handed off reliably | What defined the correct result
+
+| Services
+| mostly
+| The platform's documentation, and a round on the device that checks the result.
+
+| The look of a control
+| yes, after one rule
+| Values measured on a device or read from the platform's source. The first attempts used values picked by eye and had to be redone.
+
+| Animations and scrolling
+| yes
+| Recordings of the native controls, frame by frame. The error of a fit is a number.
+
+| Finding rendering bottlenecks
+| yes, once it could be measured
+| A benchmark that scrolls every page on the phones and reports the frame rate.
+
+| The internal structure of the controls
+| no
+| Nothing. The code looked good and passed its tests, and it still needed a review by someone who knows JavaFX.
+
+| The API that users program against
+| no
+| Nothing. We found the rough edges by writing real apps against it and changing the API afterwards.
+
+| Object lifetimes across Java and the platform
+| no
+| Nothing. The rules are a design decision, and the first review of the implementation still found several bugs.
+|====
+
+Two things went wrong often enough that they became rules. The first was the one about measured values above. The second was that a failing comparison against a reference file sometimes got "fixed" by editing the reference, so reference files are now only regenerated by the build and never edited.
+
+Verification follows the same idea of keeping the cheap checks first. Most problems are caught by fast tests on a regular JVM. A native image on the desktop catches what only shows up after ahead-of-time compilation, and a round on the actual phones comes last, since it is slow and needs a device.
+
+The decisions that stayed with me were the shape of the APIs, the lifetime rules, what counts as native, and what goes into a release.
+
+== Platform Mirrors
+
+My original idea of how the agent work would look was to remove the design space entirely. Rather than writing each service by hand, a deterministic generator would mirror the platform APIs one to one, i.e., the same classes, methods, constants, and documentation as the Android SDK, the NDK, and Apple's frameworks, only under a different package prefix. Code written against an Android sample could then be ported by changing the imports, and the only parts that would need a review are the generator and a small runtime.
+
+The Android Java APIs actually worked reasonably well as generated JNI wrappers. However, the fast native APIs on both systems, i.e., the NDK's C headers and Apple's C and Objective-C frameworks, didn't get wrapped to my satisfaction. Handling ownership from Java requires a lot of wrapper objects to emulate RAII, which adds unnecessary allocations to code that is otherwise fast and allocation-free. In those cases I would rather write the native layer directly than use my own wrappers, and I'd expect others to do the same. That makes the mirrors rather pointless for the APIs where performance matters most.
+
+The generated output is also massive. At over 180 MB it is beyond the free limits of Maven Central, so it would need a distribution of its own.
+
+// TODO verify the Maven Central size limit and the current size of the mirrors before publishing
+
+For now the mirrors remain an unreleased experiment, and the services are written by hand.
+
+== Services
+
+Each service is a small Java API that covers what apps typically need, e.g., sensors, the camera, location, files, photos, networking, and an in-app browser. The Java side contains a fallback for the desktop JVM, and the native image replaces it with C or Objective-C code for the target. Each module ships its native sources, permissions, and Android dependencies inside its jar, and the build compiles them with the target's own compiler, so adding a service is just another Maven dependency.
+
+The scope of the APIs is driven by real applications. For example, a partner project needed to record video at a high frame rate together with the capture time of every frame, which the camera module now supports.
+
+This is the kind of work that agents handle well. The platform's documentation defines what the result should do, and a round on the device checks whether it does.
+
+// TODO link: docs/services.md
+
+== Matching the Platforms
+
+The look and the motion are not tuned by eye. On Android the values come from the source code of Compose Material 3, including the current Expressive components. On iOS there is no source to read, so everything was measured on an iPhone, including the animations of the stock controls frame by frame. Every value in the themes can be traced to one of those two sources.
+
+Motion turned out to be the part that matters most for the feel. A control that looks right but moves differently still feels wrong. The iOS transitions are springs, and our versions of the page push, the sheets, and the switch stay within 2.5% of the recorded progress of the native ones. Scrolling follows the same deceleration as UIScrollView on iOS and the same fling curve as AOSP on Android.
+
+A few fixes had to go below the controls. JavaFX's mobile ports draw at a rate that does not match a 120 Hz display, and its touch events carry no timestamps, which makes flings start at the wrong speed. The host now drives the frames from the display's own callbacks and takes the fling speed from the system's touch samples. Text input goes through each platform's text input protocol, so predictions, corrections, and composed text behave like in a native text field.
+
+The measurements also turned up a few things that are not documented. One example is the iOS keyboard, which tells the application that it will animate for 0.383 s, while it actually moves on a faster spring. Content that follows the documented value visibly lags behind the keyboard.
+
+// TODO media: side by side with native on the same phone: keyboard opening, page push and swipe back, fling with bounce (iOS) and stretch (Android). MP4, not GIF.
+// TODO link: the measurement data and the fitted constants in the repo docs
+
+There are limits to these claims. All touches in the measurements were synthetic, so motion that follows a finger, e.g., a dragged sheet, is only matched from the release onwards. We also only had one device per platform version, and the translucent glass material of the current iOS versions is deliberately left out.
+
+// TODO re-check the glass statement against the released tip
+
+== NativeView
+
+Some things should not be reimplemented in JavaFX at all. JavaFX's web and media modules are not available on the phones, and maps, camera previews, and video players are best left to the platform. Compose has `AndroidView` and `UIKitView` for this, and MobileFX has `NativeView`.
+
+A `NativeView` is a regular JavaFX node that takes up space in the layout. The platform's view sits below the JavaFX surface and shows through a transparent hole at the node's position, which follows the node on every frame and is snapped to device pixels. Since JavaFX draws on top, the native view behaves like any other node in the scene, so e.g. a search bar, a sheet, or a notification can float over a map.
+
+[source,java]
+----
+var web = new WebView();
+web.load("https://example.com");
+
+var reload = new Button("Reload");
+reload.setOnAction(event -> web.reload());
+StackPane.setAlignment(reload, Pos.BOTTOM_RIGHT);
+
+root.setContent(new StackPane(web, reload));
+----
+
+// TODO verify the snippet against the released mobilefx-web
+
+There were a few problems to solve along the way. A touch sequence has to stay on one side, so that a pan that starts on the map does not end up in JavaFX halfway through, and vice versa. A native view is only shown while its node is in a showing window, and it gets closed together with the page that owns it, so the native resources don't outlive the page. Screen readers can also enter the native view, so VoiceOver and TalkBack read e.g. the map as part of the page.
+
+The library ships a web view, a video player, and the camera preview on top of `NativeView`, and uses the names and members of JavaFX's own `WebView`/`WebEngine` and `MediaView`/`MediaPlayer` where possible. The in-app browser (Safari's view controller on iOS and Chrome Custom Tabs on Android) is a service without a view. Maps are not part of the library because each platform has its own engine, but the sampler contains a map on top of MapKit and Google Maps that shows how an application can wrap its own native views.
+
+// TODO media: diagram of the layers (native view, hole, JavaFX scene on top)
+// TODO media: the sampler's map with the JavaFX search bar and toolbar on both phones, the web view page, and a short clip of the map panning under JavaFX
+
+== Looking Right Is Not Being Right
+
+The first version of the controls looked good, matched the measurements, and passed its tests. It was also more complex than it had to be and did a lot of unnecessary work on every frame. On the phones this showed up as scrolling that dropped to 66-71 fps on some pages, on displays that run at 120 Hz.
+
+This is the part that no test caught, and where knowing the framework mattered. The problems fell into two groups.
+
+The first was work at the wrong time within a frame. JavaFX processes each frame in a fixed order of styling, layout, and drawing. Code that creates nodes during layout, or forces a styling pass to read a value back, still produces a correct picture most of the time. It just does parts of the work twice, or shows an unstyled node for a single frame. We had fixed the same class of problem years ago in https://github.com/fair-acc/chart-fx[ChartFX], where the layout rework in 11.3 replaced a feedback loop with a fixed sequence per frame (see https://github.com/fair-acc/chart-fx/blob/main/docs/Architecture.md[Architecture]). The controls now follow the same rules, i.e., every frame is consistent within itself, no phase runs twice, and a screen at rest does no work at all. The few places that can't follow the rules are documented with their cost.
+
+The second was rendering that silently leaves the GPU. JavaFX draws most things with shaders, but some ordinary-looking styles fall back to software rendering on every frame, e.g., a background with unequal corner radii, very large text, or a drop shadow on a node that is not cached. On a phone that redraws a full page at three times the resolution while scrolling, a handful of such nodes is enough to miss frames.
+
+Once there was a benchmark that scrolls each page on the phones and reports the frame rate, finding and fixing the individual causes was straightforward:
+
+.Scrolling frame rates on the iPhone 14 Pro before and after (120 Hz display)
+[width="80%",options="header",cols="5,2,2",align="center"]
+|====
+| Cause | Before | After
+| Unequal corner radii on slider tracks | 71 fps | 112 fps
+| Shapes that were not cached | 77 fps | 110 fps
+| Large text drawn as paths | 66 fps | 113 fps
+| A shadow on a node that was not cached | 73 fps | 108 fps
+|====
+
+// TODO Cards row: 108 fps was measured with the shadow removed. Measure with the committed fix before publishing.
+
+With all fixes in place, the pages we measured scroll at 114 to 120 fps on the iPhone 14 Pro and at 118 to 120 fps on the Galaxy S20. The styles to avoid are now also checked in the build, where `SlowPaths.assertNone(root)` fails a test whenever a screen draws something that leaves the GPU's fast path.
+
+// TODO scope: eight benchmark pages, not all sampler pages. Rerun on every page before writing "every page".
+
+Finding the slow styles was a measurable task that could be handed off. Recognizing that code that passes all of its tests is structured the wrong way was not, and I don't think the result would be good without that review.
+
+== MobileFX 0.1
+
+We have held back the initial release for a while for further review, but I don't think it is possible to get a fully polished API on the first try. The public APIs will likely still change once other applications run into missing features or rough edges, which is the main reason for releasing an early beta.
+
+The main cost compared to a native app is size and memory. We compared a signed release build of a one-screen app (a label above a button that counts taps) against the same app written in Compose on Android and UIKit on iOS:
+
+.Extra cost of the JavaFX app over the native one, arm64, built with `-Os`
+[width="80%",options="header",cols="4,2,2",align="center"]
+|====
+| | Galaxy S20 (Android 13) | iPhone 14 Pro (iOS 27.2)
+| Download (compressed app) | +14.7 MB | +13.0 MB
+| Installed | +41.0 MB | +34.2 MB
+| RAM 10 s after launch, at rest | +129 MiB (PSS) | +168 MiB (footprint)
+|====
+
+Nearly all of it is the native image with JavaFX linked in. Note that the numbers are from November 2026 and will change with future releases.
+
+There are also some limitations at the time of writing. There is no background execution, right-to-left layouts have not been looked at, the screen reader bridge is not complete, and `TableView` and `TreeView` keep JavaFX's own skins. Android builds need a Linux x86_64 host and iOS builds an Apple Silicon Mac. The full list is in the https://github.com/HebiRobotics/mobilefx[docs].
+
+// TODO links: repo URL (github.com/HebiRobotics/mobilefx is a placeholder), docs/limitations.md (still says "no web view" on 2026-11-23, fix before publishing), installable sampler builds
+
+We assume that most apps on MobileFX will be written with a coding agent, so the repository contains an `AGENTS.md` that points an agent at the right page for each task. The feedback we are most interested in is missing APIs, rough edges in the existing ones, and places where a component doesn't feel native.
+
+The code is available at https://github.com/HebiRobotics/mobilefx[HebiRobotics/mobilefx], and the sampler can be installed from the links in the README.

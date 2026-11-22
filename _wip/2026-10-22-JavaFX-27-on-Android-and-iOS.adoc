@@ -4,7 +4,7 @@
 // used for GitHub's preview renderer. Jekyll locks the imagesdir to /images
 :imagesdir: ../images
 
-// DRAFT 2026-10-22. Material and sources: claude-memory/HEBI-Java/mobile-blog-notes.md.
+// DRAFT 2026-10-22. Material and sources: .claude/ennerf.github.io/javafx-on-android-and-ios.md.
 // Lines starting with "// TODO" mark claims that need checking against the released tip or media that does not exist yet.
 
 In my https://ennerf.github.io/2026/09/18/JavaFX-27-Native-Image-on-a-Raspberry-Pi-5.html[last post] I wrote that mobile targets require cross-compilation and currently can't be done without custom build tools. That is no longer the case. StaticFX can now build JavaFX 27 with a stock Oracle GraalVM 25.4 into a shared library for Android and iOS, and the result gets packaged by a normal Gradle or Xcode project like any other native code.

@@ -1,0 +1,217 @@
+= JavaFX on Android and iOS
+:page-tags: JavaFX, GraalVM, Native Image, Android, iOS, Java
+:page-description: How StaticFX builds JavaFX 27 for Android and iOS, what it takes to turn that into a phone app, and which parts of the work could be handed to coding agents.
+// used for GitHub's preview renderer. Jekyll locks the imagesdir to /images
+:imagesdir: ../images
+
+// DRAFT 2026-11-10 (second pass). Prose for sections 2, 3, 4, 7 and 8 of the outline
+// (2026-11-05-JavaFX-on-Android-and-iOS-Outline.md). Sections 1, 5, 6 and 9-11 are placeholders.
+// Author feedback on the first pass: too much detail from the working notes. Each section answers what a
+// reader cares about: how to use it, how it is maintained, what could be handed to agents, rough results.
+// The implementation detail lives in the notes (.claude/ennerf.github.io/) and in the repos' docs.
+// "// TODO" lines mark claims that need a measurement or a re-check. Every number gets re-surveyed before publishing.
+
+// == 1. Introduction: not drafted yet (waits for the port)
+
+== Getting StaticFX Running
+
+In my https://ennerf.github.io/2026/09/18/JavaFX-27-Native-Image-on-a-Raspberry-Pi-5.html[last post] I wrote that mobile targets require cross-compilation and currently can't be done without custom build tools. That is no longer the case. https://github.com/HebiRobotics/jfx-static-feature[StaticFX] can now build JavaFX 27 with a stock Oracle GraalVM into a shared library for Android and iOS, and it needed no new mechanism to do so. The phones use the same approach as the desktop targets with different library lists.
+
+What was missing were the binaries, so there are two new artifacts. OpenJFX does not publish anything for the mobile targets, so `jfx-mobile-libs` contains the static JavaFX libraries together with the toolkit classes that the desktop jars lack. `jdk-mobile-libs` contains the JDK itself as static libraries, which builds on the https://github.com/openjdk/mobile[openjdk/mobile] work by Gluon.
+
+[source,xml]
+----
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jfx-static-feature</artifactId>
+    <version>1.1.1</version>
+</dependency>
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jfx-mobile-libs</artifactId>
+    <version>${javafx.version}</version>
+    <scope>runtime</scope>
+</dependency>
+<dependency>
+    <groupId>us.hebi.graalvm</groupId>
+    <artifactId>jdk-mobile-libs</artifactId>
+    <version>25.4.4.1.1</version> <!-- needs to match the exact Oracle GraalVM version -->
+    <scope>runtime</scope>
+</dependency>
+----
+
+// TODO versions: re-check all three against the releases at the time of publishing
+
+In terms of maintenance, the JavaFX libraries follow the JavaFX releases just like on the desktop, and our jfx fork still contains no changes to the product code. The JDK libraries are the more demanding part, because they are tied to the exact GraalVM release, so every GraalVM update needs a matching release from us before it can be used.
+
+There are a few things to be aware of:
+
+* Android images have to be built on Linux, and iOS images on a Mac.
+* iOS only has the OpenGL ES pipeline, and there is no Metal support.
+* The media and web modules are not available.
+* All targets are arm64 only.
+
+// TODO GraalVM 25.5 breaks the JNI linkage at the time of writing (oracle/graal#14684). Add a bullet if that is still the case when publishing.
+
+The https://github.com/HebiRobotics/jfx-static-feature/tree/main/jfx-static-examples/example-jfx-library[example-jfx-library] contains Maven profiles for all targets. Note that StaticFX stops at the shared library. Starting JavaFX inside an app, forwarding input, and accessing the services of the platform are up to the application, and that is where almost all of the remaining work went.
+
+== The Actual Problem: Platform Integration
+
+A JavaFX application that runs on a phone is not yet a phone application. It needs sensors, Bluetooth, the camera, the location, files, and permissions, and it needs to deal with the lifecycle, the keyboard, and the safe area of the screen. All of that lives in APIs that are only available in Java on Android, and in Objective-C or Swift on iOS.
+
+In our first version each service was mapped by hand for each platform, with a small Java API on top and C or Objective-C code underneath. This works, but it is tedious to write and unpleasant to maintain. The JNI calls identify methods by signature strings that the compiler can't check, so a typo only fails at run time on a device. Both platforms also change every year.
+
+The bigger problem is that the list of services never ends. Every new app asks for an API that is not there yet. A partner project needed a high-speed camera session and Bluetooth, and neither existed at the time.
+
+Keeping up with two platforms by hand is more than I can maintain. I could only see this working with a lot of help from coding agents, so the question became which parts of the work can be handed off reliably.
+
+== Working with Agents
+
+In my experience agents are cheap at writing code and unreliable at judgment. They produce code that looks right by default, including when it is wrong, so "it looks right" can't be the acceptance test. Reviewing every line is not an option either at the amount of code that two platforms need.
+
+What worked was to shape the work so that the correct result is defined before any code gets written. In practice this came down to three conditions:
+
+* The goal is defined and testable up front.
+* There is as little room for design decisions as possible.
+* The checks run without a person.
+
+Wherever all three were true, the results were reliable and I mostly reviewed the checks rather than the output. Wherever one was missing, the output needed a lot of review and handholding, and some of it had to be redone.
+
+.Which parts could be handed off
+[width="100%",options="header",cols="3,2,5"]
+|====
+| Task | Handed off reliably | What defined the correct result
+
+| Bindings for the platform APIs (sections 5 and 6)
+| yes
+| The platform's own API. A binding has the same classes, methods, and documentation as the original, so there is nothing to design. The bindings come out of a generator that is tested against a small reference written by hand.
+
+| The look of a control
+| yes, after one rule
+| Values measured on a device or read from the platform's source. The first attempts used values picked by eye and had to be redone.
+
+| Animations and scrolling
+| yes
+| Recordings of the native controls, frame by frame. The error of a fit is a number.
+
+| Finding rendering bottlenecks
+| yes, once it could be measured
+| A benchmark that scrolls every page on the phones and reports the frame rate.
+
+| The internal structure of the controls
+| no
+| Nothing. The code looked good and passed its tests, and it still needed a review by someone who knows JavaFX (section 8).
+
+| The API that users program against
+| no
+| Nothing. We found the rough edges by writing real apps against it and changing the API afterwards (section 9).
+
+| Rules for object lifetimes across two garbage collectors
+| no
+| Nothing. The rules are a design decision, and the first review of the implementation still found several bugs (section 5).
+|====
+
+Two things went wrong often enough that they became rules. The first was the one about measured values above. The second was that a failing comparison against a reference file sometimes got "fixed" by editing the reference, so reference files are now only regenerated by the build and never edited.
+
+Verification follows the same idea of keeping the cheap checks first. Most problems are caught by fast tests on a regular JVM. A native image on the desktop catches what only shows up after ahead-of-time compilation, and a round on the actual phones comes last, since it is slow and needs a device.
+
+The decisions that stayed with me were the shape of the APIs, the lifetime rules, and what counts as a reference. In other words, agents did the typing and the measuring, and the work that remained for me was specification and review.
+
+// == 5. Mirroring the Android API: waits for the port
+// == 6. The Same for iOS and macOS: waits for the port
+
+== Controls That Look Native Through CSS
+
+The second half of a phone app is the user interface. The stock JavaFX controls look and behave like desktop controls. MobileFX is a controls library that gives JavaFX the look and the motion of each platform.
+
+The main design goal was that existing JavaFX knowledge and code should carry over. A `new Slider()` looks and behaves like a UISlider on an iPhone and like a Material 3 slider on an Android phone, and the application does not need to know which one it is running on:
+
+[source,java]
+----
+public class HelloFx implements MobileApplication {
+
+    public static void main(String[] args) {
+        MobileFxLauncher.launch(new HelloFx(), args);
+    }
+
+    @Override
+    public void start(MobileRoot root) {
+        Label label = new Label("Hello from JavaFX on " + System.getProperty("os.name"));
+        Button button = new Button("Taps: 0");
+        button.setOnAction(event -> button.setText("Taps: " + ++taps));
+        VBox content = new VBox(24, label, button);
+        content.setAlignment(Pos.CENTER);
+        content.paddingProperty().bind(MobileFx.safeAreaProperty());
+        root.setContent(content);
+    }
+
+    private int taps;
+
+}
+----
+
+// TODO verify the snippet against the released hello example
+
+This works because the library is primarily a stylesheet. JavaFX lets a stylesheet replace the skin of a control through `-fx-skin`, so the theme can restyle the stock controls and swap in platform-specific behavior without the application changing a line. New control classes only exist where JavaFX has no equivalent.
+
+The library covers three groups of controls:
+
+* The stock JavaFX controls, e.g., buttons, text fields, sliders, lists, combo boxes, menus, date pickers, and dialogs.
+* Components that the platforms have and JavaFX does not, e.g., tabs with a page stack and the swipe back gesture, bottom sheets, wheel pickers, swipeable list rows, and snackbars.
+* Components that neither platform ships but most apps end up building, e.g., avatars, skeleton placeholders, pull to refresh, a one-time code field, and a photo viewer.
+
+// TODO media: screenshot table of a few controls in both themes, light and dark, generated by the sampler
+// TODO link: README with the list of controls, once the repo is public
+
+For maintenance, both themes are compiled from a single SCSS source on top of https://github.com/mkpaz/atlantafx[AtlantaFX], so a change usually applies to both platforms. Colors use the same role names on both, and light and dark mode are part of the same stylesheet. The themes also run on the desktop, where the platform can be switched at runtime, so most of the development and testing does not need a phone.
+
+=== How Close Is It
+
+The look and the motion are not tuned by eye. On Android the values come from the source code of Compose Material 3. On iOS there is no source to read, so everything was measured on an iPhone, including the animations of the stock controls frame by frame. Every value in the themes can be traced to one of those two sources.
+
+Motion turned out to be the part that matters most for the feel. A control that looks right but moves differently still feels wrong. The iOS transitions are springs, and our versions of the page push, the sheets, and the switch stay within 2.5% of the recorded progress of the native ones. Scrolling follows the same deceleration as UIScrollView on iOS and the same fling curve as AOSP on Android.
+
+The measurements also turned up a few things that are not documented. One example is the iOS keyboard, which tells the application that it will animate for 0.383 s, while it actually moves on a faster spring. Content that follows the documented value visibly lags behind the keyboard.
+
+// TODO media: side by side with native on the same phone: keyboard opening, page push and swipe back, fling with bounce (iOS) and stretch (Android), wheel picker. MP4, not GIF.
+// TODO link: the measurement data and the fitted constants in the repo (docs/measurements), once public
+
+There are limits to these claims. All touches in the measurements were synthetic, so motion that follows a finger, e.g., a dragged sheet, is only matched from the release onwards. We also only had one device per platform version, and the translucent glass material of the current iOS versions is deliberately left out.
+
+== Looking Right Is Not Being Right
+
+The first version of the controls looked good, matched the measurements, and passed its tests. It was also more complex than it had to be and did a lot of unnecessary work on every frame. On the phones this showed up as scrolling that dropped to 66-71 fps on some pages, on displays that run at 120 Hz.
+
+This is the part that no test caught, and where knowing the framework mattered. The problems fell into two groups.
+
+The first was work at the wrong time within a frame. JavaFX processes each frame in a fixed order of styling, layout, and drawing. Code that creates nodes during layout, or forces a styling pass to read a value back, still produces a correct picture most of the time. It just does parts of the work twice, or shows an unstyled node for a single frame. We had fixed the same class of problem years ago in https://github.com/fair-acc/chart-fx[ChartFX], where the layout rework in 11.3 replaced a feedback loop with a fixed sequence per frame (see https://github.com/fair-acc/chart-fx/blob/main/docs/Architecture.md[Architecture]). The controls now follow the same rules. Every frame is consistent within itself, no phase runs twice, and a screen at rest does no work at all. The few places that can't follow the rules are documented with their cost.
+
+The second was rendering that silently leaves the GPU. JavaFX draws most things with shaders, but some ordinary-looking styles fall back to software rendering on every frame, e.g., a background with unequal corner radii, very large text, or a drop shadow on a node that is not cached. On a phone that redraws a full page at three times the resolution while scrolling, a handful of such nodes is enough to miss frames.
+
+Once there was a benchmark that scrolls each page on the phones and reports the frame rate, finding and fixing the individual causes was straightforward:
+
+.Scrolling frame rates on the iPhone 14 Pro before and after (120 Hz display)
+[width="80%",options="header",cols="5,2,2",align="center"]
+|====
+| Cause | Before | After
+| Unequal corner radii on slider tracks | 71 fps | 112 fps
+| Shapes that were not cached | 77 fps | 110 fps
+| Large text drawn as paths | 66 fps | 113 fps
+| A shadow on a node that was not cached | 73 fps | 108 fps
+|====
+
+// TODO Cards row: 108 fps was measured with the shadow removed. Measure with the committed fix before publishing.
+
+With all fixes in place, the pages we measured scroll at 114 to 120 fps on the iPhone 14 Pro and at 118 to 120 fps on the Galaxy S20. The rules that came out of it are written down as a list of styles to avoid, so that new controls can be checked against it.
+
+// TODO scope: eight benchmark pages, not all sampler pages. Rerun on every page before writing "every page".
+// TODO "fully GPU accelerated" needs a slow-path count of zero on every page on both phones. Two leftovers were open on 2026-10-25.
+// TODO "memory efficient" has no measurement yet. Measure, or drop the claim.
+
+A few fixes had to go below the controls. JavaFX's mobile ports draw at a rate that does not match a 120 Hz display, and its touch events carry no timestamps, which makes flings start at the wrong speed. Both are now handled by the host with the platform's own frame callbacks and touch samples, and applications do not have to do anything for it.
+
+Looking back, the split was the same as in the previous section. Finding the slow styles was a measurable task that could be handed off. Recognizing that code that passes all of its tests is structured the wrong way was not, and I don't think the result would be good without that review.
+
+// == 9. Making the API Usable: not drafted yet
+// == 10. Limitations: not drafted yet
+// == 11. Summary: not drafted yet
