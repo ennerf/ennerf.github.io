@@ -28,7 +28,7 @@ In this post I want to demystify the internals of these tools, and show why we b
 
 == Three Approaches
 
-Unlike frameworks such as https://quarkus.io/[Quarkus] or https://micronaut.io/[Micronaut] that were designed for ahead-of-time compilation and controlled server environments, JavaFX is a large and highly dynamic GUI framework that long predates native-image and needs to run on arbitrary client machines with different operating systems. Making that whole stack work requires a dedicated solution with linker fixes, substitutions, and nearly a thousand metadata entries. Gluon's Substrate and BellSoft's Liberica NIK are the two established options, and we just released https://github.com/HebiRobotics/jfx-static-feature[StaticFX] as a third.
+Unlike frameworks such as https://quarkus.io/[Quarkus] or https://micronaut.io/[Micronaut] that were designed for ahead-of-time compilation and controlled server environments, JavaFX is a large and highly dynamic GUI framework that long predates native-image and needs to run on arbitrary client machines with different operating systems. Making that whole stack work requires a dedicated solution with linker fixes, substitutions, and nearly a thousand metadata entries. Gluon's Substrate and BellSoft's Liberica NIK are the two established options, and we just released https://github.com/HebiRobotics/staticfx[StaticFX] as a third.
 
 === Gluon Substrate
 
@@ -61,7 +61,7 @@ Since the Oracle GraalVM (formerly Enterprise Edition) became free to use under 
 
 We also needed to upgrade to a newer JavaFX version for https://github.com/HebiRobotics/hebi-charts-examples[hebi-charts], which exposes high-performance JavaFX visualizations through a native shared library to other languages like Python and C++. Our goal was to be able to generate graphics and images through SSH on a linux-aarch64 device using the `Headless` mode introduced in JavaFX 26 with the software pipeline.
 
-Neither Substrate nor Liberica NIK supports that specific combination, so we ended up creating https://github.com/HebiRobotics/jfx-static-feature[StaticFX]. In a way, the decoupling of JavaFX from the JDK turned into a nice benefit because it can be treated like a normal library that we can update at will without needing vendor support.
+Neither Substrate nor Liberica NIK supports that specific combination, so we ended up creating https://github.com/HebiRobotics/staticfx[StaticFX]. In a way, the decoupling of JavaFX from the JDK turned into a nice benefit because it can be treated like a normal library that we can update at will without needing vendor support.
 
 Rather than taking over the build system, StaticFX runs as a regular https://www.graalvm.org/sdk/javadoc/org/graalvm/nativeimage/hosted/Feature.html[GraalVM Feature] on the stock toolchain, and can pass all the required configurations to native-image without modifying any of the jfx sources. It also supports dynamic linking where static linking is not available, so it can support all JavaFX modules, including Media, Web, and Swing interop.
 
@@ -82,7 +82,7 @@ It consists of two artifacts: `jfx-static-libs` for version-specific static arch
 </dependency>
 ----
 
-The https://github.com/HebiRobotics/jfx-static-feature[StaticFX] repository contains detailed documentation and examples.
+The https://github.com/HebiRobotics/staticfx[StaticFX] repository contains detailed documentation and examples.
 
 StaticFX can only target platforms that GraalVM supports. Mobile targets require cross-compilation and currently can't be done without custom build tools like Substrate.
 
@@ -202,7 +202,7 @@ The metadata cannot be generated with the https://www.graalvm.org/latest/referen
 ====
 I considered trying to get the annotations upstream, but merging them would require a build-system change with a dependency on an external annotation processor, and it would create an expectation that OpenJFX officially supports native-image, which would be a big commitment.
 
-Now that the initial metadata is figured out (~315 annotations in ~280 files generating ~1,000 entries), it only takes a few hours to cover a new release and run through the automated test suite. We designed it for ease of maintenance and documented the process in https://github.com/HebiRobotics/jfx-static-feature/blob/main/jfx-static-libs/README.md#reproducibility--independence[jfx-static-libs]. We plan to release new builds in a timely manner, but it's possible to create your own builds to avoid relying on third-party updates.
+Now that the initial metadata is figured out (~315 annotations in ~280 files generating ~1,000 entries), it only takes a few hours to cover a new release and run through the automated test suite. We designed it for ease of maintenance and documented the process in https://github.com/HebiRobotics/staticfx/blob/main/jfx-static-libs/README.md#reproducibility--independence[jfx-static-libs]. We plan to release new builds in a timely manner, but it's possible to create your own builds to avoid relying on third-party updates.
 
 We are currently limited to generating the older 1.0.0 metadata format because the `typeReached` condition in 1.2.0 can't express the `HeadlessApplication` conditions, i.e., it loads OS-dependent code, but never reaches any of the classes we could use as OS conditions. This means that we cannot upload the metadata to the community metadata repository.
 ====
